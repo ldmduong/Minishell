@@ -5,6 +5,7 @@
 #include <sys/types.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "minishell/core/executor.h"
 #include "minishell/core/shell.h"
 
 namespace minishell::builtins {
@@ -143,6 +145,17 @@ int stop_command(Shell &, const std::vector<std::string> &args) {
 }
 
 int resume_command(Shell &, const std::vector<std::string> &args) {
+  if (args.size() > 1 && args[1] == "--group") {
+    if (args.size() == 3) {
+      pid_t group = 0;
+      const char *end = args[2].data() + args[2].size();
+      auto parsed = std::from_chars(args[2].data(), end, group);
+      if (parsed.ec == std::errc{} && parsed.ptr == end && group > 0)
+        return Executor::resume_group(group);
+    }
+    std::cerr << "cách dùng: resume --group PGID\n";
+    return 1;
+  }
   return signal_processes(args, 1, SIGCONT, "resume");
 }
 
@@ -155,7 +168,7 @@ void register_process(Registry &registry) {
   registry.add("stop", stop_command,
                "stop PID...  tạm dừng tiến trình (SIGSTOP)");
   registry.add("resume", resume_command,
-               "resume PID...  tiếp tục tiến trình (SIGCONT)");
+               "resume PID... | resume --group PGID  tiếp tục tiến trình");
 }
 
 } // namespace minishell::builtins

@@ -1,0 +1,8 @@
+services:
+  minishell:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    init: true
+    stdin_open: true
+    tty: true

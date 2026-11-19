@@ -11,6 +11,11 @@ namespace minishell {
 
 class Shell {
 public:
+  struct Alias {
+    std::string text;
+    std::vector<std::string> args;
+  };
+
   Shell();
 
   int run();
@@ -24,18 +29,16 @@ public:
   Registry &registry() { return registry_; }
   const Registry &registry() const { return registry_; }
 
-  std::map<std::string, std::string> &aliases() { return aliases_; }
-  const std::map<std::string, std::string> &aliases() const { return aliases_; }
+  std::map<std::string, Alias> &aliases() { return aliases_; }
+  const std::map<std::string, Alias> &aliases() const { return aliases_; }
 
   std::string prev_dir;
 
 private:
-  std::string prompt() const;
-
   bool running_ = true;
   int exit_code_ = 0;
   std::vector<std::string> history_;
-  std::map<std::string, std::string> aliases_;
+  std::map<std::string, Alias> aliases_;
   Registry registry_;
 };
 

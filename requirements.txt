@@ -1,6 +1,5 @@
 build-essential
 cmake
-python3
 gdb
 valgrind
 procps

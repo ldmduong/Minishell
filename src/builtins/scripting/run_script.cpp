@@ -13,7 +13,9 @@
 #include <vector>
 
 #include "minishell/core/parser.h"
+#include "minishell/core/line_editor.h"
 #include "minishell/core/shell.h"
+#include "minishell/core/terminal.h"
 
 namespace minishell::builtins {
 namespace {
@@ -51,6 +53,56 @@ bool parse_words(const std::string &line, std::vector<std::string> &words,
   words = pipeline.commands.empty() ? std::vector<std::string>{}
                                     : pipeline.commands[0].args;
   return words.empty() || valid_control_line(pipeline, words[0], error);
+}
+
+bool validate_blocks(const std::vector<std::string> &lines, size_t &line,
+                     std::string &error) {
+  struct Block {
+    const char *closer;
+    size_t start;
+    bool has_else = false;
+  };
+  std::vector<Block> blocks;
+  for (line = 0; line < lines.size(); ++line) {
+    std::vector<std::string> words;
+    if (!parse_words(lines[line], words, error))
+      return false;
+    if (words.empty())
+      continue;
+    const auto &keyword = words[0];
+    if (keyword == "if")
+      blocks.push_back({"endif", line});
+    else if (keyword == "for")
+      blocks.push_back({"endfor", line});
+    else if (keyword == "function")
+      blocks.push_back({"endfunction", line});
+    else if (keyword == "else" || keyword == "endif" ||
+             keyword == "endfor" || keyword == "endfunction") {
+      if (words.size() != 1) {
+        error = "'" + keyword + "' không nhận đối số";
+        return false;
+      }
+      const bool is_else = keyword == "else";
+      if (blocks.empty() || (is_else ? "endif" : keyword) != blocks.back().closer) {
+        error = "khối '" + keyword + "' không có lệnh mở tương ứng";
+        return false;
+      }
+      if (!is_else)
+        blocks.pop_back();
+      else if (blocks.back().has_else) {
+        error = "if chỉ được có một else";
+        return false;
+      } else {
+        blocks.back().has_else = true;
+      }
+    }
+  }
+  if (!blocks.empty()) {
+    line = blocks.back().start;
+    error = std::string("thiếu '") + blocks.back().closer + "'";
+    return false;
+  }
+  return true;
 }
 
 std::string value_of(const std::string &name,
@@ -269,6 +321,12 @@ public:
 
   int run(const std::vector<std::string> &lines,
           const std::vector<std::string> &arguments) {
+    size_t line = 0;
+    std::string error;
+    if (!validate_blocks(lines, line, error)) {
+      report(line, error);
+      return 2;
+    }
     return execute(lines, 0, lines.size(), arguments, 0);
   }
 
@@ -284,8 +342,7 @@ private:
 
     int result = 0;
     for (size_t i = start; i < finish && shell_.running() &&
-                           !state_.failed && !interrupted &&
-                           result != interrupted_status;) {
+                           !state_.failed && !interrupted && !termination_signal();) {
       Pipeline pipeline;
       std::string error;
       std::vector<std::string> literal_words;
@@ -345,8 +402,7 @@ private:
         for (size_t value = 3; value < words.size(); ++value) {
           variables_[name] = words[value];
           result = execute(lines, i + 1, end, arguments, depth + 1);
-          if (!shell_.running() || state_.failed || interrupted ||
-              result == interrupted_status)
+          if (!shell_.running() || state_.failed || interrupted || termination_signal())
             break;
         }
         if (had_old_value)
@@ -422,8 +478,11 @@ int run_script_command(Shell &shell, const std::vector<std::string> &args) {
   }
   std::vector<std::string> lines;
   std::string line;
-  while (std::getline(file, line))
+  while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
     lines.push_back(line);
+  }
   if (file.bad()) {
     std::cerr << "run_script: lỗi khi đọc " << args[1] << '\n';
     return 1;
@@ -444,11 +503,14 @@ int run_script_command(Shell &shell, const std::vector<std::string> &args) {
     }
   }
 
-  ++state.depth;
+  if (state.depth++ == 0)
+    terminal::script_output(true);
   Script script(shell, state);
   int result = script.run(lines, arguments);
-  if (--state.depth == 0)
+  if (--state.depth == 0) {
+    terminal::script_output(false);
     sigaction(SIGINT, &previous, nullptr);
+  }
   return interrupted ? interrupted_status : result;
 }
 

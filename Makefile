@@ -1,6 +1,6 @@
 BUILD_DIR := build
 
-.PHONY: all run clean rebuild
+.PHONY: all run clean rebuild memcheck
 
 all:
 	cmake -S . -B $(BUILD_DIR)
@@ -15,4 +15,10 @@ clean:
 clean-files:
 	find $(BUILD_DIR) install -type f -delete 2>/dev/null || true
 
-rebuild: clean all
+rebuild: clean
+	$(MAKE) all
+
+memcheck:
+	cmake -S . -B "$(BUILD_DIR)" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+	cmake --build "$(BUILD_DIR)" -j2
+	"$(BUILD_DIR)/memcheck" "$(BUILD_DIR)"

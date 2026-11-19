@@ -42,11 +42,11 @@ int dance_command(Shell &, const std::vector<std::string> &args) {
   struct sigaction previous{};
   action.sa_handler = handle_interrupt;
   sigemptyset(&action.sa_mask);
+  interrupted = 0;
   if (sigaction(SIGINT, &action, &previous) != 0) {
     std::perror("dance: sigaction");
     return 1;
   }
-  interrupted = 0;
   for (int cycle = 0; cycle < cycles && !interrupted; ++cycle) {
     for (const char *frame : frames) {
       std::cout << "\r" << frame << std::flush;
@@ -57,7 +57,10 @@ int dance_command(Shell &, const std::vector<std::string> &args) {
   }
   sigaction(SIGINT, &previous, nullptr);
   std::cout << '\n';
-  return interrupted ? 130 : 0;
+  if (!interrupted)
+    return 0;
+  raise(SIGINT);
+  return 128 + SIGINT;
 }
 
 } // namespace

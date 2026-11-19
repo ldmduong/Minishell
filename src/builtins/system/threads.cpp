@@ -3,11 +3,13 @@
 #include <dirent.h>
 
 #include <chrono>
+#include <charconv>
 #include <exception>
 #include <fstream>
 #include <iostream>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -64,30 +66,40 @@ void worker(int id) {
   }
 }
 
-void run_demo(int count) {
+int run_demo(int count) {
   std::vector<std::thread> workers;
-  for (int id = 1; id <= count; ++id)
-    workers.emplace_back(worker, id);
+  int status = 0;
+  try {
+    workers.reserve(count);
+    for (int id = 1; id <= count; ++id)
+      workers.emplace_back(worker, id);
+  } catch (const std::exception &error) {
+    {
+      std::lock_guard<std::mutex> lock(output_mutex);
+      std::cerr << "threads demo: không tạo được luồng: " << error.what() << '\n';
+    }
+    status = 1;
+  }
   for (std::thread &thread : workers)
     thread.join();
-  std::cout << "demo xong\n";
+  if (status == 0)
+    std::cout << "demo xong\n";
+  return status;
 }
 
 int threads_command(Shell &, const std::vector<std::string> &args) {
   if (args.size() == 3 && args[1] == "demo") {
     int count = 0;
-    try {
-      count = std::stoi(args[2]);
-    } catch (const std::exception &) {
-      count = 0;
-    }
-
-    if (count < 1 || count > 16) {
+    const char *begin = args[2].data();
+    const char *end = begin + args[2].size();
+    if (begin != end && *begin == '+')
+      ++begin;
+    auto parsed = std::from_chars(begin, end, count);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || count < 1 || count > 16) {
       std::cerr << "threads demo: N phải từ 1 đến 16\n";
       return 1;
     }
-    run_demo(count);
-    return 0;
+    return run_demo(count);
   }
 
   if (args.size() == 2 && is_number(args[1])) {

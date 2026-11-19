@@ -1,8 +1,13 @@
 #include "minishell/core/shell.h"
 
+#include <fcntl.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
+#include <clocale>
 #include <csignal>
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <utility>
 
@@ -26,8 +31,38 @@
 #include "minishell/core/executor.h"
 #include "minishell/core/line_editor.h"
 #include "minishell/core/parser.h"
+#include "minishell/core/terminal.h"
 
 namespace minishell {
+namespace {
+
+std::string prompt_directory() {
+  std::string directory = builtins::current_directory();
+  if (directory.empty())
+    return "?";
+  if (const char *value = std::getenv("HOME")) {
+    std::string home(value);
+    while (home.size() > 1 && home.back() == '/')
+      home.pop_back();
+    if (!home.empty() &&
+        (directory == home || directory.compare(0, home.size() + 1, home + '/') == 0))
+      directory.replace(0, home.size(), "~");
+    else if (home == "/")
+      directory.insert(0, "~");
+  }
+  std::string visible;
+  for (std::string_view path(directory); !path.empty();) {
+    const auto cell = terminal::glyph(path);
+    if (cell.printable)
+      visible.append(path.substr(0, cell.bytes));
+    else
+      visible += '?';
+    path.remove_prefix(cell.bytes);
+  }
+  return visible;
+}
+
+} // namespace
 
 Shell::Shell() {
   signal(SIGINT, SIG_IGN);
@@ -55,13 +90,12 @@ Shell::Shell() {
   builtins::register_dancing(registry_);
 }
 
-std::string Shell::prompt() const { return "minishell$ "; }
-
 int Shell::execute_line(const std::string &line) {
   Pipeline pipeline;
   std::string error;
   if (!Parser::parse(line, pipeline, error)) {
-    std::cerr << "minishell: lỗi cú pháp: " << error << '\n';
+    std::cerr << terminal::paint("minishell: lỗi cú pháp:", terminal::Color::red, STDERR_FILENO)
+              << ' ' << error << '\n';
     return 2;
   }
 
@@ -69,7 +103,6 @@ int Shell::execute_line(const std::string &line) {
 }
 
 int Shell::execute_pipeline(Pipeline pipeline) {
-  std::string error;
   for (Command &command : pipeline.commands) {
     if (command.args.empty())
       continue;
@@ -78,20 +111,9 @@ int Shell::execute_pipeline(Pipeline pipeline) {
     if (alias == aliases_.end())
       continue;
 
-    Pipeline replacement;
-    if (!Parser::parse(alias->second, replacement, error) ||
-        replacement.background || replacement.commands.size() != 1) {
-      continue;
-    }
-
-    const Command &alias_command = replacement.commands.front();
-    if (!alias_command.redirects.empty() || alias_command.args.empty()) {
-      continue;
-    }
-
+    const auto &args = alias->second.args;
     command.args.erase(command.args.begin());
-    command.args.insert(command.args.begin(), alias_command.args.begin(),
-                        alias_command.args.end());
+    command.args.insert(command.args.begin(), args.begin(), args.end());
   }
 
   if (pipeline.commands.empty())
@@ -100,12 +122,27 @@ int Shell::execute_pipeline(Pipeline pipeline) {
 }
 
 int Shell::run() {
+  if (fcntl(STDIN_FILENO, F_GETFD) < 0)
+    return 0;
+  if (!initialize_child_events())
+    return 1;
+  if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) {
+    std::perror("minishell: PR_SET_CHILD_SUBREAPER");
+    return 1;
+  }
   const bool interactive = isatty(STDIN_FILENO);
+  const bool show_prompt = terminal::interactive();
+  if (show_prompt) {
+    std::setlocale(LC_CTYPE, "C.UTF-8");
+    std::cout << terminal::paint("MINISHELL", terminal::Color::cyan)
+              << " | ET4291 | Go help de xem lenh\n\n";
+  }
   int last_status = 0;
   std::string line;
-  while (running_) {
+  while (running_ && !termination_signal()) {
     Executor::reap_background();
-    if (!read_line(interactive ? prompt() : std::string(), history_, line))
+    if (!read_line(show_prompt ? prompt_directory() : std::string(),
+                   last_status, history_, line) || termination_signal())
       break;
 
     size_t start = line.find_first_not_of(" \t");
@@ -116,7 +153,13 @@ int Shell::run() {
       last_status = execute_line(line);
   }
 
-  return running_ && !interactive ? last_status : exit_code_;
+  const bool clean = Executor::shutdown();
+  if (!clean)
+    std::cerr << "minishell: hết thời gian thu hồi tiến trình khi thoát\n";
+  terminal::reset_color();
+  const int signal = termination_signal();
+  const int status = signal ? 128 + signal : (running_ && !interactive ? last_status : exit_code_);
+  return !clean && status == 0 ? 1 : status;
 }
 
 } // namespace minishell

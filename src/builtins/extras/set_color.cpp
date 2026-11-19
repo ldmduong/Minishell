@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "minishell/core/shell.h"
+#include "minishell/core/terminal.h"
 
 namespace minishell::builtins {
 namespace {
@@ -27,7 +28,7 @@ int color_command(Shell &, const std::vector<std::string> &args) {
     std::cerr << "color: màu không hỗ trợ: " << args[1] << '\n';
     return 1;
   }
-  std::cout << color->second << std::flush;
+  terminal::set_color(color->second, args[1] == "reset");
   return 0;
 }
 

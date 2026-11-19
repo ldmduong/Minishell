@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "minishell/core/executor.h"
+#include "minishell/core/line_editor.h"
 #include "minishell/core/shell.h"
+#include "minishell/core/terminal.h"
 
 namespace minishell::builtins {
 namespace {
@@ -57,7 +59,8 @@ int schedule_command(Shell &shell, const std::vector<std::string> &args) {
       return 1;
     }
     scheduled.erase(job);
-    std::cout << "Đã hủy lịch PID " << pid << '\n';
+    std::cout << terminal::paint("Đã hủy lịch", terminal::Color::yellow)
+              << " PID " << pid << '\n';
     return 0;
   }
 
@@ -88,6 +91,7 @@ int schedule_command(Shell &shell, const std::vector<std::string> &args) {
     return 1;
   }
   if (child == 0) {
+    close_child_events();
     setpgid(0, 0);
     signal(SIGINT, SIG_IGN);
     int input = open("/dev/null", O_RDONLY);
@@ -114,8 +118,11 @@ int schedule_command(Shell &shell, const std::vector<std::string> &args) {
     _exit(error == ENOENT ? 127 : 126);
   }
 
+  const bool owns_group = setpgid(child, child) == 0 || getpgid(child) == child;
+  Executor::track_child(child, owns_group ? child : 0);
   scheduled[child] = std::time(nullptr) + delay;
-  std::cout << "[schedule] PID " << child << " sau " << delay << " giây\n";
+  std::cout << terminal::paint("[schedule]", terminal::Color::cyan)
+            << " PID " << child << " sau " << delay << " giây\n";
   return 0;
 }
 

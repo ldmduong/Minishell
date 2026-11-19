@@ -30,3 +30,9 @@ Take the first option that fully works:
 Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.
 
 (Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)
+
+## Verify source changes
+
+Before editing source code, read and follow `.agents/skills/minishell-debug/SKILL.md`. After editing, build in Debug mode, run CTest, and run Valgrind Memcheck with input that exercises the changed code. Report results and any blocked checks.
+
+For process lifecycle changes, run both `process_zombies` and `process_orphans` with CTest and Valgrind as described in the skill.

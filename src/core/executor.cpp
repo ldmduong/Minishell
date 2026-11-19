@@ -5,21 +5,54 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include "minishell/builtins/scripting/scheduler.h"
+#include "minishell/core/line_editor.h"
 #include "minishell/core/shell.h"
+#include "minishell/core/terminal.h"
 
 namespace minishell {
 namespace {
 
 const pid_t shell_pid = getpid();
+
+struct ChildJob {
+  pid_t group;
+  bool stopped = false;
+};
+
+std::map<pid_t, ChildJob> live_children;
+std::set<pid_t> owned_groups;
+
+bool has_group_children(pid_t group) {
+  siginfo_t info{};
+  int result;
+  do {
+    result = waitid(P_PGID, group, &info, WEXITED | WNOHANG | WNOWAIT);
+  } while (result < 0 && errno == EINTR);
+  return result == 0;
+}
+
+void prune_groups() {
+  // An adopted descendant keeps the group owned after the original leader is reaped.
+  for (auto group = owned_groups.begin(); group != owned_groups.end();) {
+    if (!has_group_children(*group))
+      group = owned_groups.erase(group);
+    else
+      ++group;
+  }
+}
 
 bool install_fd(int source, int target) {
   if (source < 0 || source == target)
@@ -69,9 +102,17 @@ int exit_status(int status) {
   return 0;
 }
 
-void report_finished(pid_t child, int status) {
+void forget_child(pid_t child) {
   builtins::forget_scheduled(child);
-  std::cout << "[xong] pid " << child << " (mã " << exit_status(status)
+  live_children.erase(child);
+}
+
+void report_finished(pid_t child, int status) {
+  forget_child(child);
+  const int code = exit_status(status);
+  std::cout << terminal::paint("[xong]", code == 0 ? terminal::Color::green
+                                                    : terminal::Color::yellow)
+            << " pid " << child << " (mã " << code
             << ")\n";
 }
 
@@ -80,15 +121,29 @@ pid_t wait_child(int &status, int options) {
   do {
     child = waitpid(-1, &status, options);
   } while (child < 0 && errno == EINTR);
+  if (child < 0 && errno == ECHILD) {
+    while (!live_children.empty())
+      forget_child(live_children.begin()->first);
+    owned_groups.clear();
+    errno = ECHILD;
+  } else if (child > 0 && (WIFEXITED(status) || WIFSIGNALED(status))) {
+    prune_groups();
+  }
   return child;
 }
 
 int wait_pipeline(std::set<pid_t> &children, pid_t last_child,
-                  pid_t group, bool foreground_terminal, bool &stopped) {
+                  pid_t group, int options, bool &stopped) {
   int result = 0;
-  while (!children.empty()) {
+  const bool main_shell = getpid() == shell_pid;
+  while (!children.empty() && !termination_signal()) {
     int status = 0;
-    pid_t child = wait_child(status, WUNTRACED);
+    pid_t child = wait_child(status, options | (main_shell ? WNOHANG : 0));
+    if (child == 0) {
+      if (!wait_for_child_event())
+        return 1;
+      continue;
+    }
     if (child < 0) {
       std::perror("waitpid");
       return 1;
@@ -107,13 +162,21 @@ int wait_pipeline(std::set<pid_t> &children, pid_t last_child,
         for (pid_t pid : children)
           kill(pid, SIGSTOP);
       }
-      std::cout << "[dừng] pid " << child << '\n';
+      std::cout << terminal::paint("[dừng]", terminal::Color::yellow)
+                << " pid " << child;
+      if (group > 0) {
+        for (pid_t pid : children)
+          live_children.at(pid).stopped = true;
+        std::cout << " pgid " << group;
+      }
+      std::cout << '\n';
       return exit_status(status);
     }
-    if (foreground_terminal && WIFSIGNALED(status) && WTERMSIG(status) == SIGINT)
+    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGINT)
       raise(SIGINT);
     if (child == last_child)
       result = exit_status(status);
+    forget_child(child);
     children.erase(member);
   }
   return result;
@@ -162,6 +225,9 @@ int run_builtin_in_shell(Shell &shell, const Command &command) {
                            const int next_pipe[2], bool background,
                            pid_t group, const int gate[2]) {
   signal(SIGINT, SIG_DFL);
+  close_child_events();
+  live_children.clear();
+  owned_groups.clear();
   signal(SIGCHLD, SIG_DFL);
   signal(SIGTSTP, SIG_DFL);
   signal(SIGTTIN, SIG_DFL);
@@ -212,7 +278,8 @@ int run_builtin_in_shell(Shell &shell, const Command &command) {
   const int error = errno;
   const char *message =
       error == ENOENT ? "không tìm thấy lệnh" : std::strerror(error);
-  std::cerr << "minishell: " << command.args[0] << ": " << message << '\n';
+  std::cerr << terminal::paint("minishell:", terminal::Color::red, STDERR_FILENO)
+            << ' ' << command.args[0] << ": " << message << '\n';
   std::cerr.flush();
   _exit(error == ENOENT ? 127 : 126);
 }
@@ -220,14 +287,19 @@ int run_builtin_in_shell(Shell &shell, const Command &command) {
 } // namespace
 
 int Executor::run(Shell &shell, const Pipeline &pipeline) {
+  if (termination_signal())
+    return 128 + termination_signal();
   if (pipeline.commands.empty())
     return 0;
   for (const Command &command : pipeline.commands) {
     if (command.args.empty())
       return 2;
   }
-
   const Command &first = pipeline.commands.front();
+  if (pipeline.commands.size() != 1 || pipeline.background ||
+      !first.redirects.empty() || first.args[0] != "color")
+    terminal::reset_color();
+
   if (pipeline.commands.size() == 1 && !pipeline.background &&
       first.args[0] != "cat" && shell.registry().has(first.args[0])) {
     return run_builtin_in_shell(shell, first);
@@ -246,11 +318,11 @@ int Executor::run(Shell &shell, const Pipeline &pipeline) {
 
   std::cout.flush();
   std::set<pid_t> children;
-  pid_t group = pipeline.background || terminal ? 0 : -1;
+  pid_t group = getpid() == shell_pid ? 0 : -1;
   pid_t last_child = 0;
   int input = -1;
   size_t stage = 0;
-  for (; stage < pipeline.commands.size(); ++stage) {
+  for (; stage < pipeline.commands.size() && !termination_signal(); ++stage) {
     int next_pipe[2] = {-1, -1};
     if (stage + 1 < pipeline.commands.size() && pipe2(next_pipe, O_CLOEXEC) != 0) {
       std::perror("pipe");
@@ -273,51 +345,123 @@ int Executor::run(Shell &shell, const Pipeline &pipeline) {
       group = child;
     if (group > 0 && setpgid(child, group) < 0 && errno != EACCES) {
       std::perror("setpgid");
+      track_child(child, 0);
       break;
     }
+    track_child(child, group > 0 ? group : 0);
   }
   close_fd(input);
   close_fd(gate[0]);
-  bool started = stage == pipeline.commands.size();
+  bool started = stage == pipeline.commands.size() && !termination_signal();
   if (started && terminal && tcsetpgrp(STDIN_FILENO, group) < 0) {
     std::perror("tcsetpgrp");
     started = false;
   }
-  if (!started) {
+  if (!started && !termination_signal()) {
     for (pid_t child : children)
       kill(child, SIGKILL);
   }
   close_fd(gate[1]);
 
   if (started && pipeline.background) {
-    std::cout << "[nền] pid " << last_child << '\n';
+    std::cout << terminal::paint("[nền]", terminal::Color::cyan)
+              << " pid " << last_child << '\n';
     return 0;
   }
 
   bool stopped = false;
-  int result = wait_pipeline(children, last_child, group, terminal, stopped);
+  int result = wait_pipeline(children, last_child, group, started ? WUNTRACED : 0,
+                             stopped);
   if (started && terminal) {
     if (tcsetpgrp(STDIN_FILENO, getpgrp()) < 0) {
       std::perror("tcsetpgrp");
       return 1;
     }
-    if (stopped && saved_modes)
+    if ((stopped || termination_signal()) && saved_modes)
       tcsetattr(STDIN_FILENO, TCSADRAIN, &terminal_modes);
   }
   return started ? result : 1;
 }
 
-bool Executor::reap_background(bool at_prompt) {
+bool Executor::reap_background(const std::function<void()> &before_report) {
   int status = 0;
   bool reported = false;
   pid_t child;
   while ((child = wait_child(status, WNOHANG)) > 0) {
-    if (at_prompt && !reported)
-      std::cout << '\r' << "\033[K";
+    if (!reported && before_report)
+      before_report();
     report_finished(child, status);
     reported = true;
   }
   return reported;
+}
+
+void Executor::track_child(pid_t child, pid_t group) {
+  live_children.insert_or_assign(child, ChildJob{group});
+  if (group > 0)
+    owned_groups.insert(group);
+}
+
+bool Executor::shutdown() {
+  if (getpid() != shell_pid)
+    return true;
+  using namespace std::chrono_literals;
+  auto reaped = [] {
+    int status;
+    for (pid_t child; (child = wait_child(status, WNOHANG)) > 0;)
+      forget_child(child);
+    return live_children.empty() && owned_groups.empty();
+  };
+  auto signal_jobs = [](int signal) {
+    prune_groups();
+    for (pid_t group : owned_groups) {
+      if (group != getpgrp() && has_group_children(group))
+        kill(-group, signal);
+    }
+    for (const auto &[pid, job] : live_children) {
+      if (job.group == 0 || job.group == getpgrp() || getpgid(pid) != job.group)
+        kill(pid, signal);
+    }
+  };
+  auto await_reaping = [&](auto interval) {
+    const auto deadline = std::chrono::steady_clock::now() + interval;
+    while (!reaped()) {
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(10ms);
+    }
+    return true;
+  };
+  if (reaped())
+    return true;
+  signal_jobs(SIGTERM);
+  // A stopped job needs SIGCONT to handle its pending SIGTERM.
+  signal_jobs(SIGCONT);
+  if (await_reaping(300ms))
+    return true;
+  signal_jobs(SIGKILL);
+  return await_reaping(1s);
+}
+
+int Executor::resume_group(pid_t group) {
+  if (getpid() != shell_pid || group <= 0 ||
+      std::none_of(live_children.begin(), live_children.end(),
+                   [group](const auto &entry) {
+                     return entry.second.stopped && entry.second.group == group &&
+                            getpgid(entry.first) == group;
+                   })) {
+    std::cerr << "resume: không tìm thấy nhóm đang dừng " << group << '\n';
+    return 1;
+  }
+  if (kill(-group, SIGCONT) != 0) {
+    std::perror("resume: SIGCONT");
+    return 1;
+  }
+  for (auto &[pid, job] : live_children) {
+    if (job.group == group)
+      job.stopped = false;
+  }
+  return 0;
 }
 
 } // namespace minishell

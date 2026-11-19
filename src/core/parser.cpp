@@ -49,7 +49,7 @@ bool tokenize(const std::string &line, std::vector<Token> &tokens,
                (quote == '\0' ||
                 (quote == '"' && (line[i + 1] == '"' ||
                                   line[i + 1] == '\\' ||
-                                  (expand && line[i + 1] == '$'))))) {
+                                  line[i + 1] == '$')))) {
       add_fragment(false);
       fragment += line[i + 1];
       add_fragment(true);

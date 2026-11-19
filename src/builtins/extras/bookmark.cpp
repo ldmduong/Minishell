@@ -20,7 +20,7 @@ namespace {
 
 std::string bookmark_file() {
   const char *home = std::getenv("HOME");
-  return home == nullptr ? std::string()
+  return home == nullptr || *home == '\0' ? std::string()
                          : std::string(home) + "/.minishell_bookmarks";
 }
 
@@ -144,6 +144,14 @@ int bookmark_command(Shell &shell, const std::vector<std::string> &args) {
       return 1;
     }
     std::string directory = args.size() == 4 ? args[3] : current_directory();
+    if (!directory.empty() && directory.front() != '/') {
+      std::string cwd = current_directory();
+      if (cwd.empty()) {
+        std::perror("bookmark: getcwd");
+        return 1;
+      }
+      directory = cwd == "/" ? cwd + directory : cwd + '/' + directory;
+    }
     if (args[2].empty() || args[2].find_first_of("\t\n") != std::string::npos ||
         directory.empty() ||
         directory.find_first_of("\t\n") != std::string::npos) {

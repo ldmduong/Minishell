@@ -1,6 +1,6 @@
 #include "minishell/builtins/core/session.h"
 
-#include <exception>
+#include <charconv>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -11,11 +11,19 @@ namespace minishell::builtins {
 namespace {
 
 int exit_command(Shell &shell, const std::vector<std::string> &args) {
+  if (args.size() > 2) {
+    std::cerr << "exit: quá nhiều đối số\n";
+    return 2;
+  }
   int code = 0;
-  if (args.size() > 1) {
-    try {
-      code = std::stoi(args[1]);
-    } catch (const std::exception &) {
+  if (args.size() == 2) {
+    const char *begin = args[1].data();
+    const char *end = begin + args[1].size();
+    if (end - begin > 1 && begin[0] == '+' &&
+        begin[1] >= '0' && begin[1] <= '9')
+      ++begin;
+    auto parsed = std::from_chars(begin, end, code);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) {
       std::cerr << "exit: đối số phải là số nguyên\n";
       return 2;
     }

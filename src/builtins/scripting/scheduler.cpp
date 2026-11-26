@@ -58,8 +58,11 @@ int schedule_command(Shell &shell, const std::vector<std::string> &args) {
       std::perror("schedule: cancel");
       return 1;
     }
-    scheduled.erase(job);
-    std::cout << terminal::paint("Đã hủy lịch", terminal::Color::yellow)
+    if (kill(pid, SIGCONT) != 0 && errno != ESRCH) {
+      std::perror("schedule: SIGCONT");
+      return 1;
+    }
+    std::cout << terminal::paint("Đã gửi yêu cầu hủy lịch", terminal::Color::yellow)
               << " PID " << pid << '\n';
     return 0;
   }
@@ -94,6 +97,7 @@ int schedule_command(Shell &shell, const std::vector<std::string> &args) {
     close_child_events();
     setpgid(0, 0);
     signal(SIGINT, SIG_IGN);
+    signal(SIGPIPE, SIG_DFL);
     int input = open("/dev/null", O_RDONLY);
     if (input < 0 || (input != STDIN_FILENO && dup2(input, STDIN_FILENO) < 0)) {
       std::perror("schedule: stdin");

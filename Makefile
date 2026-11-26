@@ -1,6 +1,6 @@
 BUILD_DIR := build
 
-.PHONY: all run clean rebuild memcheck
+.PHONY: all run test clean rebuild memcheck
 
 all:
 	cmake -S . -B $(BUILD_DIR)
@@ -8,6 +8,11 @@ all:
 
 run: all
 	./$(BUILD_DIR)/minishell
+
+test:
+	cmake -S . -B "$(BUILD_DIR)" -DBUILD_TESTING=ON
+	cmake --build "$(BUILD_DIR)" -j2
+	cd "$(BUILD_DIR)" && ctest --output-on-failure
 
 clean:
 	rm -rf $(BUILD_DIR) install

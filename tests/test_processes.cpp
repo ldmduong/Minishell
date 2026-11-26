@@ -81,7 +81,7 @@ std::vector<Process> children_of(pid_t parent) {
 
 class Session {
 public:
-  explicit Session(const char *binary) {
+  explicit Session(const char *binary, int output = -1) {
     int pipe[2];
     require(pipe2(pipe, O_CLOEXEC) == 0, "pipe2 failed");
     pid = fork();
@@ -93,6 +93,8 @@ public:
         _exit(125);
       if (pipe[0] != STDIN_FILENO)
         close(pipe[0]);
+      if (output >= 0 && dup2(output, STDOUT_FILENO) < 0)
+        _exit(125);
       execl(binary, binary, static_cast<char *>(nullptr));
       _exit(127);
     }
@@ -203,8 +205,27 @@ void test_zombies(const char *binary) {
 
   shell.send("schedule 60 /bin/true\n");
   const auto scheduled = wait_for_children(shell.pid, 1);
-  shell.send("schedule cancel " + std::to_string(scheduled[0].pid) + "\n");
+  const auto scheduled_pid = std::to_string(scheduled[0].pid);
+  shell.send("stop " + scheduled_pid + "\n");
+  await([&] { return inspect(scheduled[0].pid).state == 'T'; },
+        "scheduled job did not stop");
+  shell.send("schedule cancel " + scheduled_pid + "\n");
   expect_reaped(shell.pid, scheduled);
+
+  Marker listing;
+  shell.send("schedule 1 /bin/sh -c 'trap \"\" TERM; kill -STOP $$; exec /bin/sleep 60'\n");
+  const auto resistant = wait_for_children(shell.pid, 1, true);
+  shell.send("schedule cancel " + std::to_string(resistant[0].pid) +
+             "\nschedule list > " + listing.path + "\n");
+  await([&] {
+    std::ifstream file(listing.path);
+    std::string label;
+    pid_t pid;
+    return (file >> label >> pid) && label == "PID" && pid == resistant[0].pid;
+  }, "running job disappeared from the schedule before it was reaped");
+  require(kill(resistant[0].pid, SIGKILL) == 0, "cannot terminate resistant test job");
+  expect_reaped(shell.pid, resistant);
+
   shell.send("schedule 1 /bin/true\n");
   expect_reaped(shell.pid, wait_for_children(shell.pid, 1));
 
@@ -243,6 +264,12 @@ bool expect_gone(const std::vector<Process> &children, const std::string &mode) 
   return clean;
 }
 
+bool expect_clean_shutdown(const std::vector<Process> &children, const std::string &mode) {
+  const bool recorded_clean = expect_gone(children, mode);
+  const bool adopted_clean = expect_gone(children_of(getpid()), mode + " (adopted by runner)");
+  return recorded_clean && adopted_clean;
+}
+
 bool test_orphans(const char *binary, const std::string &mode, int signal = 0) {
   Session shell(binary);
   shell.send("/bin/sleep 60 &\n/bin/sleep 60 | /bin/sleep 60 &\n"
@@ -271,7 +298,22 @@ bool test_orphans(const char *binary, const std::string &mode, int signal = 0) {
   require((WIFEXITED(status) && WEXITSTATUS(status) == (signal ? 128 + signal : 0)) ||
               (signal && WIFSIGNALED(status) && WTERMSIG(status) == signal),
           "unexpected shell status for " + mode);
-  return expect_gone(children, mode);
+  return expect_clean_shutdown(children, mode);
+}
+
+void test_broken_stdout(const char *binary) {
+  int output[2];
+  require(pipe2(output, O_CLOEXEC) == 0, "cannot create output pipe");
+  Session shell(binary, output[1]);
+  close(output[1]);
+  shell.send("/bin/sleep 60 &\n");
+  const auto children = wait_for_children(shell.pid, 1);
+  close(output[0]);
+  shell.send("pwd\n");
+  const int status = shell.finish();
+  require(expect_clean_shutdown(children, "broken stdout"), "broken stdout left a job behind");
+  require(WIFEXITED(status) && WEXITSTATUS(status) == 128 + SIGPIPE,
+          "shell did not exit cleanly after stdout closed");
 }
 
 void test_adopted_descendant(const char *binary) {
@@ -285,7 +327,7 @@ void test_adopted_descendant(const char *binary) {
   }, "minishell did not adopt the descendant after the group leader exited");
   shell.send("exit\n");
   require(shell.finish() == 0, "shell did not exit cleanly");
-  require(expect_gone(children, "adopted descendant"), "adopted descendant survived shutdown");
+  require(expect_clean_shutdown(children, "adopted descendant"), "adopted descendant survived shutdown");
 }
 
 void test_shutdown_during_foreground(const char *binary) {
@@ -296,21 +338,21 @@ void test_shutdown_during_foreground(const char *binary) {
   const int status = shell.finish();
   require(WIFEXITED(status) && WEXITSTATUS(status) == 128 + SIGTERM,
           "wrong status after SIGTERM during foreground wait");
-  require(expect_gone(children, "foreground pipeline"), "foreground pipeline survived shutdown");
+  require(expect_clean_shutdown(children, "foreground pipeline"), "foreground pipeline survived shutdown");
 }
 
 void test_stopped_term_handler(const char *binary) {
   Marker marker;
   Session shell(binary);
   shell.send("/bin/sh -c 'trap \"echo continued > " + std::string(marker.path) +
-             "; exit 0\" TERM; kill -STOP $$; /bin/sleep 60' &\n");
+             "; /bin/sleep 60 & exit 0\" TERM; kill -STOP $$; /bin/sleep 60' &\n");
   const auto children = wait_for_children(shell.pid, 1, true);
   shell.send("exit\n");
   require(shell.finish() == 0, "shell did not close the stopped job");
   std::ifstream output(marker.path);
   std::string status;
   require((output >> status) && status == "continued", "stopped job did not handle SIGTERM");
-  require(expect_gone(children, "stopped TERM handler"), "continued job survived shutdown");
+  require(expect_clean_shutdown(children, "stopped TERM handler"), "continued job survived shutdown");
 }
 
 void test_sigkill(const char *binary) {
@@ -376,6 +418,7 @@ int main(int argc, char **argv) {
     }
     require(mode == "orphans", "unknown test mode");
     bool clean = test_orphans(argv[1], "exit");
+    test_broken_stdout(argv[1]);
     clean &= test_orphans(argv[1], "EOF");
     clean &= test_orphans(argv[1], "SIGHUP", SIGHUP);
     clean &= test_orphans(argv[1], "SIGTERM", SIGTERM);

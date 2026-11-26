@@ -107,6 +107,7 @@ check_run 0 $'./missing-program\n./argv-probe\necho still-running'
 check_run 23 "true | sh -c 'exit 23'"
 check_run 0 'false | true'
 check_run 130 "true | sh -c 'kill -INT \$\$'"
+check_run 141 "sh -c 'kill -PIPE \$\$'"
 
 status=0
 output=$(printf 'sleep 10 | cat | cat\n' |
@@ -146,6 +147,20 @@ printf '%s\n' 'if 1 -eq 1' 'if invalid' 'endif' 'endif' \
     'echo should-not-run' > syntax.ms
 check_run 2 'run_script syntax.ms'
 [[ "$output" != *should-not-run* ]]
+
+printf '\nfunction f\n  echo before-error\n  if invalid\n  endif\nendfunction\ncall f\n' > function-error.ms
+check_run 2 'run_script function-error.ms'
+[[ "$output" == *'function-error.ms: dòng 4: điều kiện không hợp lệ'* ]]
+
+mkfifo script.fifo
+status=0
+output=$(printf 'run_script script.fifo\n' | timeout 3 "$minishell" 2>&1) || status=$?
+[[ "$status" == 1 && "$output" == *'tệp thường'* ]]
+exec 3<> script.fifo
+output=$(printf '%s\n' 'run_script script.fifo' 'echo fifo-rejected' |
+    timeout 3 "$minishell" 3>&- 2>&1)
+exec 3>&-
+[[ "$output" == *'tệp thường'*$'\nfifo-rejected' ]]
 
 printf '%s\n' 'if 1 -eq 2' 'for x in y' 'endif' > invalid-block.ms
 check_run 2 'run_script invalid-block.ms'

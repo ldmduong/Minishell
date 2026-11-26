@@ -35,6 +35,72 @@ struct ChildJob {
 std::map<pid_t, ChildJob> live_children;
 std::set<pid_t> owned_groups;
 
+volatile std::sig_atomic_t pending_interrupt = 0;
+
+void note_foreground_interrupt(int) {
+  pending_interrupt = 1;
+  wake_child_wait();
+}
+
+class ForegroundInterrupt {
+public:
+  bool prepare() {
+    pending_interrupt = 0;
+    struct sigaction action{};
+    action.sa_handler = note_foreground_interrupt;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, &previous_) < 0) {
+      std::perror("sigaction: SIGINT");
+      return false;
+    }
+    // Hold SIGINT until every child has a process group and can handle it.
+    sigset_t blocked;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGINT);
+    if (sigprocmask(SIG_BLOCK, &blocked, &mask_) < 0) {
+      std::perror("sigprocmask: SIGINT");
+      sigaction(SIGINT, &previous_, nullptr);
+      return false;
+    }
+    active_ = true;
+    return true;
+  }
+
+  void restore_mask() const {
+    if (active_)
+      sigprocmask(SIG_SETMASK, &mask_, nullptr);
+  }
+
+  void forward(pid_t group) {
+    if (active_ && pending_interrupt) {
+      pending_interrupt = 0;
+      interrupted_ = true;
+      kill(-group, SIGINT);
+    }
+  }
+
+  void child_interrupted() {
+    if (active_)
+      interrupted_ = true;
+    else
+      raise(SIGINT);
+  }
+
+  void finish() const {
+    if (active_) {
+      sigaction(SIGINT, &previous_, nullptr);
+      if (interrupted_ || pending_interrupt)
+        raise(SIGINT);
+    }
+  }
+
+private:
+  struct sigaction previous_{};
+  sigset_t mask_{};
+  bool active_ = false;
+  bool interrupted_ = false;
+};
+
 bool has_group_children(pid_t group) {
   siginfo_t info{};
   int result;
@@ -133,10 +199,12 @@ pid_t wait_child(int &status, int options) {
 }
 
 int wait_pipeline(std::set<pid_t> &children, pid_t last_child,
-                  pid_t group, int options, bool &stopped) {
+                  pid_t group, int options, bool &stopped,
+                  ForegroundInterrupt &interrupt) {
   int result = 0;
   const bool main_shell = getpid() == shell_pid;
   while (!children.empty() && !termination_signal()) {
+    interrupt.forward(group);
     int status = 0;
     pid_t child = wait_child(status, options | (main_shell ? WNOHANG : 0));
     if (child == 0) {
@@ -173,7 +241,7 @@ int wait_pipeline(std::set<pid_t> &children, pid_t last_child,
       return exit_status(status);
     }
     if (WIFSIGNALED(status) && WTERMSIG(status) == SIGINT)
-      raise(SIGINT);
+      interrupt.child_interrupted();
     if (child == last_child)
       result = exit_status(status);
     forget_child(child);
@@ -223,12 +291,14 @@ int run_builtin_in_shell(Shell &shell, const Command &command) {
 
 [[noreturn]] void run_child(Shell &shell, const Command &command, int input,
                            const int next_pipe[2], bool background,
-                           pid_t group, const int gate[2]) {
+                           pid_t group, const int gate[2],
+                           const ForegroundInterrupt &interrupt) {
   signal(SIGINT, SIG_DFL);
   close_child_events();
   live_children.clear();
   owned_groups.clear();
   signal(SIGCHLD, SIG_DFL);
+  signal(SIGPIPE, SIG_DFL);
   signal(SIGTSTP, SIG_DFL);
   signal(SIGTTIN, SIG_DFL);
   signal(SIGTTOU, SIG_DFL);
@@ -237,6 +307,7 @@ int run_builtin_in_shell(Shell &shell, const Command &command) {
     std::perror("setpgid");
     _exit(1);
   }
+  interrupt.restore_mask();
   if (gate[0] >= 0) {
     close(gate[1]);
     char byte;
@@ -307,6 +378,9 @@ int Executor::run(Shell &shell, const Pipeline &pipeline) {
 
   const bool terminal = !pipeline.background && getpid() == shell_pid &&
                         tcgetpgrp(STDIN_FILENO) == getpgrp();
+  ForegroundInterrupt interrupt;
+  if (!terminal && !pipeline.background && getpid() == shell_pid && !interrupt.prepare())
+    return 1;
   termios terminal_modes{};
   bool saved_modes = terminal && tcgetattr(STDIN_FILENO, &terminal_modes) == 0;
   int gate[2] = {-1, -1};
@@ -331,7 +405,7 @@ int Executor::run(Shell &shell, const Pipeline &pipeline) {
     pid_t child = fork();
     if (child == 0)
       run_child(shell, pipeline.commands[stage], input, next_pipe,
-                pipeline.background, group, gate);
+                pipeline.background, group, gate, interrupt);
     close_fd(input);
     close_fd(next_pipe[1]);
     input = next_pipe[0];
@@ -362,6 +436,7 @@ int Executor::run(Shell &shell, const Pipeline &pipeline) {
       kill(child, SIGKILL);
   }
   close_fd(gate[1]);
+  interrupt.restore_mask();
 
   if (started && pipeline.background) {
     std::cout << terminal::paint("[nền]", terminal::Color::cyan)
@@ -371,7 +446,8 @@ int Executor::run(Shell &shell, const Pipeline &pipeline) {
 
   bool stopped = false;
   int result = wait_pipeline(children, last_child, group, started ? WUNTRACED : 0,
-                             stopped);
+                             stopped, interrupt);
+  interrupt.finish();
   if (started && terminal) {
     if (tcsetpgrp(STDIN_FILENO, getpgrp()) < 0) {
       std::perror("tcsetpgrp");

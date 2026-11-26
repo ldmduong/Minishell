@@ -6,8 +6,8 @@ Hoàn thiện Minishell phục vụ bài tập lớn môn Hệ điều hành: m�
 
 Tài liệu nguồn:
 
-- [Báo cáo bài tập lớn](document/HDH_BTL%20%281%29.docx): mục tiêu, phân công, yêu cầu chức năng, thiết kế module và công cụ kiểm thử tại Chương 1–2.
-- [Slide thiết kế Minishell](document/HDH_PPTX.pdf): cơ chế cốt lõi tại trang 4–12, bốn nhóm chức năng tại trang 13, kiến trúc tại trang 14 và lộ trình bốn bước tại trang 15. Số trang tính theo thứ tự trang PDF.
+- [Báo cáo bài tập lớn](../document/HDH_BTL%20%281%29.docx): mục tiêu, phân công, yêu cầu chức năng, thiết kế module và công cụ kiểm thử tại Chương 1–2.
+- [Slide thiết kế Minishell](../document/HDH_PPTX.pdf): cơ chế cốt lõi tại trang 4–12, bốn nhóm chức năng tại trang 13, kiến trúc tại trang 14 và lộ trình bốn bước tại trang 15. Số trang tính theo thứ tự trang PDF.
 
 Kế hoạch được đối chiếu với mã nguồn ngày 19/11/2026. Trạng thái “đã có” bên dưới chỉ xác nhận có mã triển khai, chưa xác nhận build hoặc kiểm thử thành công. Các checkbox là công việc nghiệm thu còn phải thực hiện.
 
@@ -148,7 +148,7 @@ Hoàn thành khi các ca I/O, tiến trình và tín hiệu không gây treo, m�
 - [x] Rà phần vẽ lại dòng: mã ANSI không chiếm cột hiển thị; đường dẫn dài, dòng nhập xuống hàng và resize không làm lệch con trỏ. Giữ hành vi phím mũi tên, Home/End, Delete và Ctrl+C.
 - [x] Cập nhật các điểm chờ prompt trong test PTY `ctrl_c`. Test kiểm tra prompt sau đổi thư mục/lệnh lỗi và thông báo nền khi đang nhập.
 - [x] Kiểm tra đầu ra không tương tác và redirect không có phần trang trí tự động; kiểm tra chế độ `NO_COLOR`, `TERM=dumb` và lệnh `color reset`.
-- [x] Kiểm tra ở 40, 80 và 120 cột bằng PTY. Đã xem [ảnh minh họa](document/terminal-preview.png) dựng từ đầu ra thật với hai bảng màu nền sáng và tối, rồi đưa vào README.
+- [x] Kiểm tra ở 40, 80 và 120 cột bằng PTY. Đã xem [ảnh minh họa](../document/terminal-preview.png) dựng từ đầu ra thật với hai bảng màu nền sáng và tối, rồi đưa vào README.
 
 Build Debug và các ca chức năng/tín hiệu đạt trên WSL. Memcheck ghi 0 lỗi trong 4 báo cáo cho PTY và batch. Tại thời điểm nghiệm thu Mốc 4A, CTest còn báo `process_orphans`.
 
@@ -193,8 +193,8 @@ Nghiệm thu trên WSL với bản Debug: **6/6 CTest đạt**, 1.000 lượt l�
 
 ### Mốc 5 Hoàn thiện công cụ và bàn giao
 
-- [ ] Thêm `make test` gọi CTest sau build, gồm assertion zombie/orphan. Dùng lại `make memcheck` của Mốc 4B để kiểm tra bộ nhớ và descriptor.
-- [ ] Bổ sung `-Werror` trong cấu hình biên dịch của dự án và xử lý cảnh báo phát sinh.
+- [x] Thêm `make test` gọi CTest sau build, gồm assertion zombie/orphan. Dùng lại `make memcheck` của Mốc 4B để kiểm tra bộ nhớ và descriptor.
+- [x] Bổ sung `-Werror` trong cấu hình biên dịch của dự án và xử lý cảnh báo phát sinh.
 - [ ] Viết Dockerfile dùng Ubuntu 22.04 theo gợi ý báo cáo, cài công cụ cần thiết, build, chạy CTest và hỗ trợ chạy shell với terminal tương tác.
 - [ ] Hoàn thiện `.github/workflows/ci.yml`: build, CTest và memcheck trên Linux khi push/pull request; đặt timeout phù hợp dưới Valgrind, lưu log tài nguyên kể cả khi thất bại. Memory leak, descriptor tăng tích lũy, zombie hoặc orphan ngoài chính sách phải làm CI thất bại. Chỉ thêm kiểm tra định dạng khi đã thống nhất công cụ/cấu hình.
 - [ ] Cập nhật README và tài liệu nguồn cho khớp lệnh, cấu trúc dữ liệu, Docker, CI và kết quả kiểm thử thực tế.

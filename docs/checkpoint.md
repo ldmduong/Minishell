@@ -15,7 +15,7 @@ Checkpoint này ghi nhận trạng thái mã và kết quả kiểm thử theo t
 | 4 — I/O, pipeline, tín hiệu, script | Đã nghiệm thu chức năng trên WSL | — |
 | 4A — Giao diện terminal | Đã nghiệm thu bằng PTY ở 40, 80 và 120 cột | — |
 | 4B — Bộ nhớ, descriptor, zombie và orphan | Đã nghiệm thu trên WSL, CTest 6/6 và `make memcheck` đạt | Chưa chạy kiểm chứng Docker vì Engine không kết nối được |
-| 5 — Công cụ và bàn giao | Có nền build/test, `make memcheck` và README | `make test`, `-Werror`, kiểm chứng Docker/CI, đồng bộ tài liệu và demo tổng hợp |
+| 5 — Công cụ và bàn giao | Có `make test`, `make memcheck`, `-Werror` và README | Kiểm chứng bản bàn giao với Docker/CI, đồng bộ tài liệu và demo tổng hợp |
 
 **Chưa đủ điều kiện kết thúc plan.** Các bước công cụ và bàn giao còn lại được theo dõi ở Mốc 5.
 
@@ -85,7 +85,7 @@ Tại thời điểm nghiệm thu Mốc 4, bản Debug trên WSL đạt 4/5 CTes
 - [x] Banner một lần, prompt theo thư mục có `~` và `[exit N]`, cập nhật sau `cd` và bookmark. Giao diện tô nhãn tác vụ, căn cú pháp/mô tả trong `help` và phân cách số thứ tự trong `history`.
 - [x] Kiểm tra `NO_COLOR`, `TERM=dumb`, script và redirect. Màu do builtin `color` chọn được reset trước khi chạy lệnh kế tiếp và khi thoát.
 - [x] Test PTY kiểm tra rút gọn đường dẫn, vị trí con trỏ trên dòng dài sau resize, Home/End/Delete, lịch sử, Ctrl+C và giữ bản nháp sau thông báo nền. Khi terminal có thể dàn lại dòng đã xuống hàng, editor vẽ lại bản nháp trên hàng mới.
-- [x] Kiểm tra bố cục `help` ở 40, 80 và 120 cột. Đã xem [ảnh PTY dựng với nền sáng và tối](document/terminal-preview.png) và gắn vào README.
+- [x] Kiểm tra bố cục `help` ở 40, 80 và 120 cột. Đã xem [ảnh PTY dựng với nền sáng và tối](../document/terminal-preview.png) và gắn vào README.
 
 Build Debug đạt. `shell_integration` và `ctrl_c` đạt. Memcheck ghi 0 lỗi trong 4 báo cáo. Tại thời điểm nghiệm thu Mốc 4A, CTest toàn bộ đạt 4/5.
 
@@ -105,9 +105,9 @@ Build Debug và **6/6 CTest đạt**. `make memcheck BUILD_DIR=build/resource-de
 
 - [x] Có CMake C++17, `-Wall -Wextra`, CTest và Makefile với build/run/clean/rebuild.
 - [x] README đã mô tả cách build, lệnh hiện có, script, tín hiệu và một số giới hạn; `demo.ms` có ví dụ `for` và `if`.
-- [ ] Thêm `make test` gọi build và CTest.
+- [x] `make test` bật `BUILD_TESTING`, build rồi chạy đủ 6 ca CTest, gồm zombie và orphan.
 - [x] Có `make memcheck` từ Mốc 4B, kiểm tra log của cả shell và tiến trình con.
-- [ ] Bổ sung `-Werror` và xử lý cảnh báo nếu phát sinh.
+- [x] CMake áp dụng `-Wall -Wextra -Werror` cho toàn bộ target C++. Build Debug trên WSL và build trong Docker Ubuntu 22.04 đều đạt 6/6 CTest.
 - [ ] Hoàn thiện `docker/Dockerfile` dùng Ubuntu 22.04 theo plan, build/test và chạy tương tác. Hiện Dockerfile **rỗng**; `docker/docker-compose.yml` và `docker/.dockerignore` cũng rỗng. Compose không bắt buộc trong đợt này.
 - [ ] Hoàn thiện `.github/workflows/ci.yml`; hiện tệp **rỗng**, chưa có workflow build/CTest/Valgrind.
 - [ ] Đồng bộ README với công cụ thực sự chạy được: phần Docker hiện có lệnh sử dụng nhưng Dockerfile chưa có nội dung; mô tả `extras` vẫn ghi “kế hoạch” dù các builtin này đã được đăng ký.
@@ -163,7 +163,7 @@ Các báo cáo Memcheck trên không bật `--trace-children=yes`, nên không �
 
 ## 4. Việc tiếp theo theo plan
 
-1. Hoàn thiện `make test` và `-Werror`, dùng các lệnh đã ổn định trong Dockerfile và CI.
+1. Kiểm chứng quy trình Docker/CI cho bản bàn giao.
 2. Đồng bộ README/báo cáo/slide, hoàn thiện demo và xác nhận build/test từ checkout sạch trước bàn giao.
 
 Giữ các giới hạn của plan: chưa mở rộng POSIX đầy đủ, `&&`, `||`, autocomplete, readline/ncurses hoặc `jobs`/`fg`/`bg`; không cần thêm tiện ích mới hay Compose để đóng các mốc hiện tại.

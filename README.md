@@ -93,7 +93,7 @@ else
 endif
 ```
 
-Chạy bằng `run_script demo.ms`. Script hỗ trợ so sánh `==`, `!=`, `-eq`,
+Chạy tệp thường bằng `run_script demo.ms`. Script hỗ trợ so sánh `==`, `!=`, `-eq`,
 `-ne`, `-gt`, `-ge`, `-lt`, `-le` và kiểm tra tệp `-e`, `-f`, `-d`.
 Biến môi trường và đối số `$1`, `$2`, `$@` có thể dùng trong script.
 `"$@"` ghép các đối số bằng dấu cách thành một đối số duy nhất.
@@ -132,6 +132,7 @@ Dùng Makefile (đơn giản nhất):
 ```bash
 make            # cấu hình và build bằng CMake
 make run        # build rồi chạy minishell
+make test       # build và chạy toàn bộ CTest
 make clean      # xóa thư mục build/ và install/
 make rebuild    # làm sạch rồi build lại
 ```
@@ -147,18 +148,18 @@ cmake --build build -j
 Khi đọc lệnh từ pipe hoặc tệp, minishell bỏ prompt và trả mã thoát của lệnh
 cuối khi hết đầu vào. Lệnh `exit MÃ` dùng mã được chỉ định.
 
-Chạy kiểm thử:
+Nếu build bằng CMake trực tiếp, chạy kiểm thử trong thư mục build:
 
 ```bash
-ctest --test-dir build --output-on-failure
+(cd build && ctest --output-on-failure)
 ```
 
 Ca `ctrl_c` dùng chương trình C++ `test_ctrl_c` để kiểm tra tín hiệu, tác vụ
 và giao diện trên PTY. Có thể chạy riêng bằng
-`ctest --test-dir build -R '^ctrl_c$' --output-on-failure`.
+`(cd build && ctest -R '^ctrl_c$' --output-on-failure)`.
 
 Các ca C++ về tiến trình đọc `/proc` trên Linux/WSL. Chạy riêng bằng
-`ctest --test-dir build -R '^process_' --output-on-failure`.
+`(cd build && ctest -R '^process_' --output-on-failure)`.
 `process_zombies` kiểm tra thu hồi khi shell chờ nhập và chờ foreground.
 `process_orphans` kiểm tra dọn tiến trình khi `exit`, EOF, SIGHUP và
 SIGTERM, gồm cả tiến trình cháu và tác vụ đang dừng. `process_resources`

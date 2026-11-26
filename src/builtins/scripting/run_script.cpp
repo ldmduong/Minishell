@@ -1,15 +1,17 @@
 #include "minishell/builtins/scripting/run_script.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <charconv>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "minishell/core/parser.h"
@@ -317,7 +319,8 @@ bool valid_variable(const std::string &name) {
 
 class Script {
 public:
-  Script(Shell &shell, ScriptState &state) : shell_(shell), state_(state) {}
+  Script(Shell &shell, ScriptState &state, const std::string &path)
+      : shell_(shell), state_(state), path_(path) {}
 
   int run(const std::vector<std::string> &lines,
           const std::vector<std::string> &arguments) {
@@ -335,8 +338,7 @@ private:
               size_t finish, const std::vector<std::string> &arguments,
               unsigned int depth) {
     if (depth > max_script_depth) {
-      std::cerr << "run_script: vượt quá độ sâu lồng 32\n";
-      state_.failed = true;
+      report(start, "vượt quá độ sâu lồng 32");
       return 1;
     }
 
@@ -419,8 +421,7 @@ private:
           report(i, error);
           return 2;
         }
-        functions_[literal_words[1]] =
-            std::vector<std::string>(lines.begin() + i + 1, lines.begin() + end);
+        functions_[literal_words[1]] = {i + 1, end};
         i = end + 1;
       } else if (keyword == "else" || keyword == "endif" ||
                  keyword == "endfor" || keyword == "endfunction") {
@@ -437,8 +438,8 @@ private:
           return 1;
         }
         std::vector<std::string> function_arguments(words.begin() + 2, words.end());
-        const auto body = function->second;
-        result = execute(body, 0, body.size(), function_arguments, depth + 1);
+        const auto [begin, end] = function->second;
+        result = execute(lines, begin, end, function_arguments, depth + 1);
         ++i;
       } else {
         result = shell_.execute_pipeline(std::move(pipeline));
@@ -450,13 +451,14 @@ private:
 
   void report(size_t line, const std::string &error) {
     state_.failed = true;
-    std::cerr << "run_script: dòng " << line + 1 << ": " << error << '\n';
+    std::cerr << "run_script: " << path_ << ": dòng " << line + 1 << ": " << error << '\n';
   }
 
   Shell &shell_;
   ScriptState &state_;
+  const std::string &path_;
   std::map<std::string, std::string> variables_;
-  std::map<std::string, std::vector<std::string>> functions_;
+  std::map<std::string, std::pair<size_t, size_t>> functions_;
 };
 
 int run_script_command(Shell &shell, const std::vector<std::string> &args) {
@@ -471,23 +473,47 @@ int run_script_command(Shell &shell, const std::vector<std::string> &args) {
     return 1;
   }
 
-  std::ifstream file(args[1]);
+  const std::string &path = args[1];
+  // A FIFO can block in open before its type can be checked.
+  const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+  if (fd < 0) {
+    std::cerr << "run_script: không mở được " << path << '\n';
+    return 1;
+  }
+  struct stat info{};
+  if (fstat(fd, &info) < 0) {
+    std::perror("run_script: fstat");
+    close(fd);
+    return 1;
+  }
+  if (!S_ISREG(info.st_mode)) {
+    std::cerr << "run_script: cần tệp thường: " << path << '\n';
+    close(fd);
+    return 1;
+  }
+  FILE *file = fdopen(fd, "r");
   if (!file) {
-    std::cerr << "run_script: không mở được " << args[1] << '\n';
+    std::perror("run_script: fdopen");
+    close(fd);
     return 1;
   }
   std::vector<std::string> lines;
-  std::string line;
-  while (std::getline(file, line)) {
-    if (!line.empty() && line.back() == '\r')
-      line.pop_back();
-    lines.push_back(line);
+  char *buffer = nullptr;
+  size_t capacity = 0;
+  for (ssize_t length; (length = getline(&buffer, &capacity, file)) >= 0;) {
+    if (length > 0 && buffer[length - 1] == '\n')
+      --length;
+    if (length > 0 && buffer[length - 1] == '\r')
+      --length;
+    lines.emplace_back(buffer, static_cast<size_t>(length));
   }
-  if (file.bad()) {
-    std::cerr << "run_script: lỗi khi đọc " << args[1] << '\n';
+  const bool read_ok = feof(file) && !ferror(file);
+  std::free(buffer);
+  std::fclose(file);
+  if (!read_ok) {
+    std::cerr << "run_script: lỗi khi đọc " << path << '\n';
     return 1;
   }
-  file.close();
 
   std::vector<std::string> arguments(args.begin() + 2, args.end());
   struct sigaction previous{};
@@ -505,7 +531,7 @@ int run_script_command(Shell &shell, const std::vector<std::string> &args) {
 
   if (state.depth++ == 0)
     terminal::script_output(true);
-  Script script(shell, state);
+  Script script(shell, state, path);
   int result = script.run(lines, arguments);
   if (--state.depth == 0) {
     terminal::script_output(false);

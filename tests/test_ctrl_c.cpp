@@ -35,7 +35,8 @@ class Pty {
 public:
   explicit Pty(const std::string &binary, unsigned short columns = 120,
                const char *term = "xterm-256color", bool no_color = true,
-               const fs::path &cwd = fs::current_path(), const fs::path &output = {}) {
+               const fs::path &cwd = fs::current_path(), const fs::path &output = {},
+               int input = -1) {
     const winsize size{24, columns, 0, 0};
     process_.pid = forkpty(&fd_, nullptr, nullptr, &size);
     require(process_.pid >= 0, "forkpty failed");
@@ -43,6 +44,8 @@ public:
       if (chdir(cwd.c_str()) < 0 || setenv("HOME", cwd.c_str(), 1) < 0 ||
           setenv("TERM", term, 1) < 0 ||
           (no_color ? setenv("NO_COLOR", "1", 1) : unsetenv("NO_COLOR")) < 0)
+        _exit(125);
+      if (input >= 0 && dup2(input, STDIN_FILENO) < 0)
         _exit(125);
       if (!output.empty()) {
         const int file = open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -297,8 +300,11 @@ void test_signals(const std::string &binary) {
   CHECK(shell.until("còn ").find("PID " + scheduled + " ") != std::string::npos);
   shell.prompt();
   shell.send("schedule cancel " + scheduled + '\n');
-  shell.until("Đã hủy lịch PID " + scheduled);
+  shell.until("Đã gửi yêu cầu hủy lịch PID " + scheduled);
+  shell.until("[xong] pid " + scheduled + " (mã 143)\r\n");
   shell.prompt();
+  shell.send("schedule list\n");
+  CHECK(shell.prompt("\r\n").find("PID " + scheduled + " ") == std::string::npos);
 
   shell.send("schedule 1 echo scheduled-ok\n");
   const auto expiring = scheduled_pid(shell);
@@ -330,6 +336,38 @@ void test_shutdown(const std::string &binary) {
     CHECK(shell.finish() == (stop ? 128 + stop : 0));
     CHECK((shell.flags() & flags) == flags);
     CHECK(!fs::exists(fs::path("/proc") / job));
+  }
+}
+
+void test_redirected_interrupt(const std::string &binary) {
+  const TempDir work("minishell-redirected-input");
+  const auto script = work.path / "interrupt.ms";
+  write_file(script, "sh -c 'echo interrupt-ready >&2; exec sleep 10' | cat\n"
+                     "sh -c 'echo should-not-run >&2'\n");
+  const std::string commands = "run_script interrupt.ms\nsh -c 'echo continued >&2'\n";
+  const auto file = work.path / "input";
+  write_file(file, commands);
+
+  for (bool use_pipe : {false, true}) {
+    int input;
+    if (use_pipe) {
+      int fds[2];
+      CHECK(pipe2(fds, O_CLOEXEC) == 0);
+      const auto count = write(fds[1], commands.data(), commands.size());
+      close(fds[1]);
+      input = fds[0];
+      CHECK(count == static_cast<ssize_t>(commands.size()));
+    } else {
+      input = open(file.c_str(), O_RDONLY | O_CLOEXEC);
+      CHECK(input >= 0);
+    }
+    Pty shell(binary, 120, "xterm-256color", true, work.path, {}, input);
+    close(input);
+    shell.until("interrupt-ready\r\n");
+    CHECK(shell.foreground() == shell.pid());
+    shell.send("\x03");
+    CHECK(shell.until("continued\r\n", 3s).find("should-not-run") == std::string::npos);
+    CHECK(shell.finish() == 0);
   }
 }
 
@@ -450,6 +488,7 @@ int main(int argc, char **argv) {
     test::require(argc == 2, "usage: test_ctrl_c MINISHELL");
     test::become_subreaper();
     const auto binary = test::fs::absolute(argv[1]).string();
+    test_redirected_interrupt(binary);
     test_signals(binary);
     test_shutdown(binary);
     test_ui(binary);

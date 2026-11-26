@@ -42,7 +42,7 @@ void resize_input(int signal) {
   wake_reader(signal);
 }
 
-constexpr int session_signals[] = {SIGCHLD, SIGHUP, SIGTERM};
+constexpr int session_signals[] = {SIGCHLD, SIGHUP, SIGTERM, SIGPIPE};
 
 class ChildEvents {
 public:
@@ -56,6 +56,7 @@ public:
     sigemptyset(&action.sa_mask);
     sigaddset(&action.sa_mask, SIGTERM);
     sigaddset(&action.sa_mask, SIGHUP);
+    sigaddset(&action.sa_mask, SIGPIPE);
     for (int signal : session_signals) {
       action.sa_handler = signal == SIGCHLD ? wake_reader : terminate_input;
       // Child notifications must not interrupt terminal writes.
@@ -464,6 +465,8 @@ bool wait_for_child_event() {
   }
   return false;
 }
+
+void wake_child_wait() { wake_reader(0); }
 
 int termination_signal() { return termination; }
 

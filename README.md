@@ -229,18 +229,11 @@ minishell/
 
 ---
 
-## 🗺️ Kế hoạch tiếp theo
-
-- [x] CI với GitHub Actions (build và CTest)
-- [ ] Thêm Valgrind vào CI
-- [ ] Job control: `jobs`, `fg`, `bg`
-
----
 
 ## 👤 Tác giả
 
 - **Họ tên:** Lê Đình Minh Dương 
-- **MSSV:** *20233355*\
+- **MSSV:** *20233355*
 - **Môn học:** ET4291 - Hệ điều hành
 
 ---
